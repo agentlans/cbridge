@@ -73,11 +73,13 @@ int  db_unlisten(db* d, int id);                  /* 0 = ok, no more calls */
 #include <utility>
 namespace cb = cbridge;
 
-// Release functions passed to owned must be noexcept.
+// C pattern: manual `db_close(d)` cleanup with a raw `db*` pointer.
+// C++ translation: RAII deleter (`noexcept` required) wrapped in a `std::unique_ptr` alias.
 inline void close_db(db* d) noexcept { db_close(d); }
-using db_ptr = cb::owned<db, close_db>;  // std::unique_ptr alias
+using db_ptr = cb::owned<db, close_db>;
 
-// Define success and how to capture error details.
+// C pattern: integer return codes (`rc`) plus a separate `db_errmsg(d)` query on the handle.
+// C++ translation: a policy struct centralizing success checks and error capture for `cb::check`.
 struct db_policy {
     using status_type = int;
     using error_type = cb::error<int>;  // exposes .code, .message, and .operation
@@ -87,7 +89,9 @@ struct db_policy {
     }
 };
 
-// Adopt output handle even if db_open returns an error.
+// C pattern: out-parameter `db** out` populated by `db_open(path, out)` alongside a status code.
+// C++ translation: `cb::acquire` wraps the out-param into an owned handle, `cb::check` inspects `rc`,
+// and `cb::result` returns either the moved `db_ptr` or a typed failure instead of out-params/errno.
 inline cb::result<db_ptr, cb::error<int>> open_db(const char* path) {
     auto [rc, d] = cb::acquire<db_ptr>([&](db** out) { return db_open(path, out); });
     auto ok = cb::check<db_policy>(rc, d.get());
@@ -95,7 +99,10 @@ inline cb::result<db_ptr, cb::error<int>> open_db(const char* path) {
     return std::move(d);
 }
 
-// Grow buffer via fill: report done (bytes written), grow (bytes needed, 0 = unknown), or failed.
+// C pattern: two-phase or caller-sized buffer `(char* buf, size_t* len)` where `rc == 1` requests
+// a larger buffer and `rc == 0` signals completion.
+// C++ translation: `cb::fill` drives buffer growth and builds `std::string`, while `cb::probe` maps
+// C status codes to `done`, `grow`, or `failed` with byte counts and status code `rc`.
 inline cb::result<std::string, cb::fill_error<int>> get(db& d) {
     return cb::fill<std::string, int>([&](cb::buffer_view<char> out) {
         std::size_t len = out.size;
@@ -106,7 +113,11 @@ inline cb::result<std::string, cb::fill_error<int>> get(db& d) {
     });
 }
 
-// Single-call callback: F takes (int row) and returns int.
+// C pattern: synchronous callback taking `(void* context, int row)` with no exception safety;
+// throwing inside a C-invoked callback would cross C stack frames (`noexcept` fallback `1`).
+// C++ translation: `make_callback_ref` adapts a generic callable `F` to `int(void*, int)` (`0` marks
+// the `void*` parameter index), captures any C++ exception, and `rethrow_if_failed()` propagates it
+// back into C++ after `db_each` returns.
 template<class F>
 cb::result<void, cb::error<int>> each(db& d, F& f) {
     auto cb_ref = cb::make_callback_ref<int(void*, int), 0>(f, []() noexcept { return 1; });
@@ -115,7 +126,11 @@ cb::result<void, cb::error<int>> each(db& d, F& f) {
     return cb::check<db_policy>(rc, &d);
 }
 
-// Persistent callback until closed: F takes (int ev). Keep the returned registration alive.
+// C pattern: stateful listener registered via `db_listen(d, fn, ud)` returning an integer `id`,
+// requiring manual `db_unlisten(d, id)` later and a `(int ev, void* ud)` signature (`1` marks the
+// `void*` user-data parameter index).
+// C++ translation: `cb::register_callback` ties registration and teardown (`db_unlisten`) to an RAII
+// handle so the callback stays active only while the returned registration object is alive.
 template<class F>
 auto listen(db& d, F f) {
     return cb::register_callback<void(int, void*), 1>(
@@ -126,6 +141,7 @@ auto listen(db& d, F f) {
         },
         [&d](int id) noexcept { return db_unlisten(&d, id) == 0; });
 }
+
 ```
 
 ### Usage
@@ -160,7 +176,11 @@ inline int demo() {
 #include <fcntl.h>
 #include <unistd.h>
 
-struct fd_traits {  // non-pointer integer handle
+// C pattern: POSIX file descriptors are raw `int` handles where `-1` signals an invalid descriptor
+// and `::close(fd)` must be called manually.
+// C++ translation: a traits struct defining handle validity and cleanup for `cb::unique_resource`,
+// giving non-pointer POSIX descriptors RAII ownership like `std::unique_ptr`.
+struct fd_traits {
     using handle_type = int;
     static int invalid() noexcept { return -1; }
     static bool is_valid(int fd) noexcept { return fd >= 0; }
@@ -168,15 +188,27 @@ struct fd_traits {  // non-pointer integer handle
 };
 using unique_fd = cb::unique_resource<fd_traits>;
 
+// C pattern: `::open` requires a NUL-terminated `const char*`, returns `-1` on failure, and sets
+// global `errno` instead of returning an error object.
+// C++ translation: `cb::zstring_view` guarantees a NUL-terminated path without forcing allocation,
+// `unique_fd` owns the descriptor, and `cb::errno_call` checks failure (`!fd`) to snapshot `errno`
+// into a `std::error_code` inside a `cb::result`.
 inline cb::result<unique_fd, std::error_code> open_file(cb::zstring_view path) {
     return cb::errno_call([&] { return unique_fd(::open(path.c_str(), O_RDONLY)); },
                           [](const unique_fd& fd) { return !fd; });
 }
 
+// C pattern: bitmask constants (`#define` or plain `enum`) combined with `|` and passed as a raw `int`.
+// C++ translation: a type-safe `enum class` opted into `cb::flags` via `enable_flags` (must be
+// specialized at `cbridge` namespace scope), producing a raw bitmask only at the C boundary via `.bits()`.
 enum class mode : int { read = 1, write = 2 };
-template<> inline constexpr bool cbridge::enable_flags<mode> = true;  // at namespace scope
+template<> inline constexpr bool cbridge::enable_flags<mode> = true;
 inline int raw_mode() { return (cb::flags{mode::read} | mode::write).bits(); }
 
+// C pattern: implicit or static-cast narrowing from `std::size_t` to `int`, risking silent overflow
+// or undefined/implementation-defined truncation on large values.
+// C++ translation: `cb::checked_cast` validates range bounds and returns a result/optional so out-of-range
+// values fall back cleanly to `-1`.
 inline int to_int(std::size_t n) { return cb::checked_cast<int>(n).value_or(-1); }
 ```
 
