@@ -19,30 +19,30 @@ Before wrapping a new library, fill out the full [checklist](checklist.md).
 
 ## Choose a Helper
 
-| C API Pattern | CBridge Tool | Header (`<cbridge/...>`) |
-| --- | --- | --- |
-| `T* open()` / `close(T*)` | `owned<T, close_fn>` | `resource/owned.hpp` |
-| Integer or non-pointer handle | `unique_resource<Traits>` | `resource/unique_resource.hpp` |
-| `ref(T*)` / `unref(T*)` | `ref_ptr<T, Policy>` | `resource/ref_ptr.hpp` |
-| Struct you allocate that must not move | `pinned<T, end_fn>` | `resource/pinned.hpp` |
-| `int open(T** out)` | `acquire<Owner>(call)` | `resource/acquire.hpp` |
-| Status codes | `check<Policy>(rc, ctx...)` | `error/check.hpp`, `error/error.hpp` |
-| Status that also returns a count or ID | `check_value<Policy>(rc, ctx...)` | `error/check.hpp` |
-| `-1` with `errno` | `errno_call(fn, failed)` | `error/errno.hpp` |
-| Errors reported only via `errno` (such as `strtol`) | `errno_probe(fn, failed)` | `error/errno.hpp` |
-| "Buffer too small, retry" loop | `fill<Buffer, Status>(adapter)` | `data/fill.hpp` |
-| `const char*` parameter | `zstring_view`, `make_zstring(sv)` | `data/string.hpp` |
-| `int argc, char** argv` | `argv::make({"a", "b"})` | `data/argv.hpp` |
-| Struct with a size field | `init_sized<T, &T::size>()` | `data/struct.hpp` |
-| Narrowing integer conversion (`size_t` to `int`) | `checked_cast<int>(n)` (`std::optional`) | `core/checked_cast.hpp` |
-| Bit flags | `flags<E>` | `core/flags.hpp` |
-| Callback used for one call | `make_callback_ref<Sig, Ud>(f, fail)` | `callback/callback_ref.hpp` |
-| Callback kept until unregistered | `register_callback<Sig, Ud>(f, fail, reg, unreg)` | `callback/registration.hpp` |
-| Callback with a destroy callback | `transfer_callback<Sig, Ud>(f, fail)` | `callback/transfer.hpp` |
-| Single-fire callback | `one_shot<Sig, Ud>(f, fail)` | `callback/transfer.hpp` |
-| Custom `extern "C"` callback wrapper | `guard(f, fail)` | `callback/guard.hpp` |
+| Category | C API Pattern | CBridge Tool | Header (`<cbridge/...>`) |
+| --- | --- | --- | --- |
+| **Resources** | `T* open()` / `close(T*)` | `owned<T, close_fn>` | `resource/owned.hpp` |
+| **Resources** | `int open(T** out)` | `acquire<Owner>(call)` | `resource/acquire.hpp` |
+| **Resources** | `ref(T*)` / `unref(T*)` | `ref_ptr<T, Policy>` | `resource/ref_ptr.hpp` |
+| **Resources** | Struct you allocate that must not move | `pinned<T, end_fn>` | `resource/pinned.hpp` |
+| **Resources** | Integer or non-pointer handle | `unique_resource<Traits>` | `resource/unique_resource.hpp` |
+| **Errors** | Status codes | `check<Policy>(rc, ctx...)` | `error/check.hpp`, `error/error.hpp` |
+| **Errors** | Status that also returns a count or ID | `check_value<Policy>(rc, ctx...)` | `error/check.hpp` |
+| **Errors** | `-1` with `errno` | `errno_call(fn, failed)` | `error/errno.hpp` |
+| **Errors** | Errors reported only via `errno` (such as `strtol`) | `errno_probe(fn, failed)` | `error/errno.hpp` |
+| **Data** | `const char*` parameter | `zstring_view`, `make_zstring(sv)` | `data/string.hpp` |
+| **Data** | `int argc, char** argv` | `argv::make({"a", "b"})` | `data/argv.hpp` |
+| **Data** | Struct with a size field | `init_sized<T, &T::size>()` | `data/struct.hpp` |
+| **Data** | "Buffer too small, retry" loop | `fill<Buffer, Status>(adapter)` | `data/fill.hpp` |
+| **Core** | Bit flags | `flags<E>` | `core/flags.hpp` |
+| **Core** | Narrowing integer conversion (`size_t` to `int`) | `checked_cast<int>(n)` (`std::optional`) | `core/checked_cast.hpp` |
+| **Callbacks** | Callback used for one call | `make_callback_ref<Sig, Ud>(f, fail)` | `callback/callback_ref.hpp` |
+| **Callbacks** | Callback kept until unregistered | `register_callback<Sig, Ud>(f, fail, reg, unreg)` | `callback/registration.hpp` |
+| **Callbacks** | Callback with a destroy callback | `transfer_callback<Sig, Ud>(f, fail)` | `callback/transfer.hpp` |
+| **Callbacks** | Single-fire callback | `one_shot<Sig, Ud>(f, fail)` | `callback/transfer.hpp` |
+| **Callbacks** | Custom `extern "C"` callback wrapper | `guard(f, fail)` | `callback/guard.hpp` |
 
-In callback helpers, `Sig` is the C function type (such as `int(void*, int)`) and `Ud` is the index of its `void*` context parameter. Your callable receives the remaining parameters. `fail` must be `noexcept` and returns what C receives if your callable throws.
+**Callback parameters:** `Sig` is the C function type (such as `int(void*, int)`). `Ud` is the index of its `void*` context parameter. Your callable receives the remaining parameters. `fail` must be `noexcept` and returns the value C receives if your callable throws.
 
 ## Complete Example
 
