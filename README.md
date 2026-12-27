@@ -3,24 +3,45 @@
 A header-only C++17 library for writing safe wrappers over existing C APIs. You state the facts about a C API—such as ownership rules and failure codes—and CBridge supplies the mechanics: resource ownership, error results, buffer sizing, and callbacks that prevent exceptions from crossing into C. It depends only on the standard library and works with or without exceptions.
 
 ```cpp
+// Custom deleter function used to automatically close a SQLite database handle when it goes out of scope.
+// `noexcept` promises this cleanup function will not throw exceptions.
 inline void close_db(sqlite3* db) noexcept { sqlite3_close(db); }
-using db_ptr = cbridge::owned<sqlite3, close_db>;  // a std::unique_ptr
 
+// RAII smart-pointer alias for a SQLite handle (`sqlite3*`) that automatically calls `close_db` on destruction.
+// Behaves like a `std::unique_ptr<sqlite3, decltype(&close_db)>`, ensuring no connection leak.
+using db_ptr = cbridge::owned<sqlite3, close_db>;
+
+// Error-handling policy defining how SQLite return codes are evaluated and turned into error objects.
 struct policy {
-    using status_type = int;
-    using error_type = cbridge::error<int>;
+    using status_type = int;               // Type of raw status/return codes returned by SQLite (e.g., `rc`).
+    using error_type = cbridge::error<int>; // Structured error type storing the error code and message.
+
+    // Returns true if SQLite return code `rc` indicates success (`SQLITE_OK`).
     static bool ok(int rc) noexcept { return rc == SQLITE_OK; }
+
+    // Builds a `cbridge::error<int>` from return code `rc` and the last error message on database handle `db`.
     static error_type capture(int rc, sqlite3* db) noexcept {
         return cbridge::make_error(rc, sqlite3_errmsg(db));
     }
 };
 
+// Opens the SQLite database at `path` (file path or ":memory:").
+// Returns either an owned `db_ptr` on success or a `cbridge::error<int>` on failure.
 cbridge::result<db_ptr, cbridge::error<int>> open(const char* path) {
-    // The handle is owned even if opening fails, so it is always closed.
+    // Runs `sqlite3_open(path, out)` to initialize a handle into `out`.
+    // `rc` is SQLite's integer status code; `db` is the smart-pointer (`db_ptr`) wrapping the `sqlite3*` handle.
+    // The handle is owned even if opening fails, so `close_db` still cleans it up when `db` goes out of scope.
     auto [rc, db] = cbridge::acquire<db_ptr>(
         [&](sqlite3** out) { return sqlite3_open(path, out); });
+
+    // Checks `rc` using `policy::ok(rc)`; if failed, uses `policy::capture(rc, db.get())` to record the error.
+    // `db.get()` extracts the raw `sqlite3*` pointer without giving up ownership.
     auto ok = cbridge::check<policy>(rc, db.get());
+
+    // If `ok` is false (opening failed), extract and return the captured error (`db` is automatically closed here).
     if (!ok) return cbridge::failure{std::move(ok).error()};
+
+    // Transfer ownership of the open `db_ptr` to the caller without copying the smart pointer.
     return std::move(db);
 }
 ```
